@@ -266,3 +266,47 @@ func TestAccountEnrichmentRejectsStaleSnapshot(t *testing.T) {
 		})
 	}
 }
+
+func TestFileTransactionDoesNotCommitRejectedChanges(t *testing.T) {
+	for _, canceled := range []bool{false, true} {
+		t.Run(fmt.Sprint(canceled), func(t *testing.T) {
+			store, err := NewFileStore(t.TempDir()+"/connections.json", "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.UpsertToken(t.Context(), "user", ProviderGCP, "original", nil, "account"); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadFile(store.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			rejected := errors.New("reject transaction")
+			want := rejected
+			if canceled {
+				want = context.Canceled
+			}
+			err = store.update(ctx, func(snapshot *fileSnapshot) error {
+				delete(snapshot.connections, fileConnectionKey("user", ProviderGCP, DefaultInstanceID))
+				snapshot.states = append(snapshot.states, oauthStateRecord{State: "must-not-commit"})
+				if canceled {
+					cancel()
+					return nil
+				}
+				return rejected
+			})
+			if !errors.Is(err, want) {
+				t.Fatalf("update error=%v, want %v", err, want)
+			}
+			after, err := os.ReadFile(store.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(after) != string(before) {
+				t.Fatal("failed transaction changed durable credentials or OAuth states")
+			}
+		})
+	}
+}
