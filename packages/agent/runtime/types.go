@@ -52,7 +52,6 @@ type Config struct {
 	// bulkhead: model output is untrusted and must not be able to create an
 	// unbounded number of goroutines or downstream requests.
 	MaxParallelToolCalls    int
-	MaxModelRetries         int
 	MaxEmptyResponseRetries int
 	RetryBaseDelay          time.Duration
 	Context                 ContextConfig
@@ -71,9 +70,6 @@ func (c Config) withDefaults() Config {
 	}
 	if c.MaxParallelToolCalls <= 0 {
 		c.MaxParallelToolCalls = 8
-	}
-	if c.MaxModelRetries < 0 {
-		c.MaxModelRetries = 0
 	}
 	if c.MaxEmptyResponseRetries < 0 {
 		c.MaxEmptyResponseRetries = 0

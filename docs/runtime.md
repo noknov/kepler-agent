@@ -165,7 +165,8 @@ messages without tool calls are retried in place up to
 zero retry count means zero retries; product profiles opt into their retry
 budget explicitly. Provider retries, primary/fallback selection, and circuit
 breaking are handled by the profile's resilient model client rather than an
-extra runtime loop. An open primary circuit skips that provider while still
+extra runtime loop. The runtime has no provider-retry configuration; embeddings
+that need retries compose `model.ResilientClient`. An open primary circuit skips that provider while still
 allowing a configured healthy fallback; a stream that has committed visible
 output remains non-retryable.
 

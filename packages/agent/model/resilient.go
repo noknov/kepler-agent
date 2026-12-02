@@ -316,15 +316,15 @@ type committedStream struct {
 func newCommittedStream(sink EventSink) *committedStream { return &committedStream{sink: sink} }
 
 func (s *committedStream) publish(event StreamEvent) error {
-	if s.sink != nil {
-		if err := s.sink(event); err != nil {
-			return err
-		}
-	}
+	// Once handed to the consumer, output may be visible even if its receipt fails.
+	// Mark that boundary before invoking code whose effects we cannot roll back.
 	if commitsOutput(event) {
 		s.mu.Lock()
 		s.committed = true
 		s.mu.Unlock()
+	}
+	if s.sink != nil {
+		return s.sink(event)
 	}
 	return nil
 }

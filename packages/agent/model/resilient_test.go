@@ -226,3 +226,18 @@ func TestResilientClientRetriesAfterCompletedToolCallBeforeToolExecution(t *test
 		t.Fatalf("calls = %d, want 2", primary.calls)
 	}
 }
+
+// A consumer can accept a delta and fail while recording its delivery receipt.
+func TestResilientClientDoesNotReplayTextWhenSinkFails(t *testing.T) {
+	primary := &streamingResilientScript{events: []StreamEvent{{Type: StreamTextDelta, Text: "already visible"}}}
+	fallback := &resilientScript{}
+	client := &ResilientClient{Primary: primary, Fallback: fallback, FallbackModel: "backup", MaxAttempts: 3, RetryDelay: time.Nanosecond}
+	deliveries := 0
+	_, err := client.Generate(t.Context(), Request{Model: "test"}, func(StreamEvent) error {
+		deliveries++
+		return transient()
+	})
+	if ErrorKindOf(err) != ErrorOutputCommitted || deliveries != 1 || fallback.calls != 0 {
+		t.Fatalf("err=%v deliveries=%d fallback=%d", err, deliveries, fallback.calls)
+	}
+}

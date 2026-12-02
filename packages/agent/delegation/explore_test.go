@@ -250,7 +250,7 @@ func TestExploreToolPreservesChildAuditWhenJobFails(t *testing.T) {
 	}
 	store := transcript.NewMemoryStore()
 	explore := ExploreTool{Runner: Runner{
-		Config:        agentruntime.Config{Model: "test", MaxModelRetries: 0},
+		Config:        agentruntime.Config{Model: "test"},
 		Deps:          agentruntime.Dependencies{Model: failingExploreModel{}, IDs: agentruntime.RandomIDs{}, Transcript: store},
 		ParentCatalog: parent,
 		AllowedTools:  DefaultLocalAllowedTools(),
