@@ -364,7 +364,7 @@ func (h *Handler) setAssetActive(ctx context.Context, interaction slackgateway.I
 			log.Printf("refresh %s modal after active change failed user=%s err=%v", kind, interaction.UserID, err)
 		}
 	}
-	if err := h.Home.RequestRefresh(context.Background(), interaction.UserID); err != nil {
+	if err := h.Home.RequestRefresh(ctx, interaction.UserID); err != nil {
 		log.Printf("refresh home after %s active change failed: %v", kind, err)
 	}
 }
@@ -384,7 +384,7 @@ func (h *Handler) deleteAsset(ctx context.Context, interaction slackgateway.Inte
 			log.Printf("refresh %s modal failed user=%s err=%v", kind, interaction.UserID, err)
 		}
 	}
-	if err := h.Home.RequestRefresh(context.Background(), interaction.UserID); err != nil {
+	if err := h.Home.RequestRefresh(ctx, interaction.UserID); err != nil {
 		log.Printf("refresh home after %s delete failed: %v", kind, err)
 	}
 }
@@ -441,7 +441,7 @@ func (h *Handler) handleViewSubmission(ctx context.Context, interaction slackgat
 		}
 	}
 	if saved > 0 {
-		if err := h.Home.RequestRefresh(context.Background(), interaction.UserID); err != nil {
+		if err := h.Home.RequestRefresh(ctx, interaction.UserID); err != nil {
 			log.Printf("refresh home after %s upload failed: %v", kind, err)
 		}
 	}
