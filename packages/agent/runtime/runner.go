@@ -81,9 +81,6 @@ func (r *Runtime) RunTurn(ctx context.Context, request TurnRequest) (turnResult 
 	defer r.clearEventCache(request.SessionID)
 	// Repair a receipt/ledger interruption before any terminal replay or generation.
 	for _, event := range events {
-		if event.ToolResult == nil || !event.ToolResult.OutcomeUnknown {
-			continue
-		}
 		if err := r.captureUnknownEffect(ctx, event); err != nil {
 			return result, err
 		}
@@ -103,11 +100,6 @@ func (r *Runtime) RunTurn(ctx context.Context, request TurnRequest) (turnResult 
 	effectiveConfig := r.config
 	effectiveConfig.MaxSteps = budget.MaxSteps
 	effectiveConfig.MaxTotalTokens = budget.MaxTotalTokens
-	for _, event := range events {
-		if err := r.captureUnknownEffect(ctx, event); err != nil {
-			return TurnResult{SessionID: request.SessionID, TurnID: request.TurnID}, err
-		}
-	}
 	progress, err := projectTurnProgress(events, request.TurnID, effectiveConfig)
 	if err != nil {
 		return result, err

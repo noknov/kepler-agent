@@ -240,3 +240,74 @@ func TestUnknownEffectLedgerRepairsAfterReceiptCommitAndRestart(t *testing.T) {
 		t.Fatalf("writes=%d state=%+v err=%v", writes, state, err)
 	}
 }
+
+func TestTerminalReplayRepairsUnknownEffectLedger(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprint(legacy), func(t *testing.T) {
+			store := transcript.NewMemoryStore()
+			result := tool.Result{IsError: true, OutcomeUnknown: !legacy}
+			if legacy {
+				result.ErrorCode = "execution_interrupted"
+			}
+			for _, event := range []transcript.Event{
+				{Type: transcript.TurnStarted},
+				{Type: transcript.ToolCallFailed, ToolCall: &tool.Call{ID: "write", Name: "external_write"}, ToolResult: &result},
+				{Type: transcript.TurnCompleted, Status: "completed"},
+			} {
+				event.SessionID, event.TurnID = "s", "t"
+				if _, err := store.Append(t.Context(), event); err != nil {
+					t.Fatal(err)
+				}
+			}
+			client := &scriptedModel{}
+			catalog, _ := tool.NewCatalog()
+			runner, err := New(Config{}, Dependencies{Model: client, Tools: catalog, Transcript: store})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if _, err := runner.RunTurn(t.Context(), TurnRequest{SessionID: "s", TurnID: "t"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			events, err := store.Load(t.Context(), "s", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state, err := latestTaskState(events)
+			if err != nil || len(state.Items) != 1 || state.Items[0].Status != "unknown" || len(client.requests) != 0 {
+				t.Fatalf("state=%+v err=%v model calls=%d", state, err, len(client.requests))
+			}
+		})
+	}
+}
+
+func TestEffectRecoveryDoesNotSkipOlderReceiptFormats(t *testing.T) {
+	store := transcript.NewMemoryStore()
+	for i, result := range []tool.Result{
+		{IsError: true, ErrorCode: "execution_interrupted"},
+		{IsError: true, OutcomeUnknown: true},
+	} {
+		_, err := store.Append(t.Context(), transcript.Event{SessionID: "s", TurnID: "old", Type: transcript.ToolCallFailed, ToolCall: &tool.Call{ID: fmt.Sprint(i), Name: "write"}, ToolResult: &result})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	catalog, _ := tool.NewCatalog()
+	client := &scriptedModel{responses: []model.Response{{Message: model.TextMessage(model.RoleAssistant, "reconcile both writes"), FinishReason: model.FinishStop}}}
+	runner, err := New(Config{}, Dependencies{Model: client, Tools: catalog, Transcript: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runner.RunTurn(t.Context(), TurnRequest{SessionID: "s", TurnID: "new"}); err != nil {
+		t.Fatal(err)
+	}
+	events, err := store.Load(t.Context(), "s", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := latestTaskState(events)
+	if err != nil || len(state.Items) != 2 {
+		t.Fatalf("recovery skipped an uncertain write: state=%+v err=%v", state, err)
+	}
+}
