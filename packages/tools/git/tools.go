@@ -74,7 +74,7 @@ func (t FetchRefTool) Execute(ctx context.Context, call tool.Call) (tool.Result,
 	if err != nil {
 		return tool.Result{}, err
 	}
-	snap, err := t.fetchSnapshot(ctx, repo, args.Branch, call.Scope)
+	snap, err := t.fetchSnapshot(ctx, repo, args.Branch)
 	if err != nil {
 		return tool.Result{}, err
 	}
@@ -211,7 +211,7 @@ func (t RepoSearchTool) Execute(ctx context.Context, call tool.Call) (tool.Resul
 	if err != nil {
 		return tool.Result{}, err
 	}
-	snap, err := t.fetchSnapshot(ctx, repo, args.Branch, call.Scope)
+	snap, err := t.fetchSnapshot(ctx, repo, args.Branch)
 	if err != nil {
 		return tool.Result{}, err
 	}
@@ -346,7 +346,7 @@ func (t RepoReadFileTool) Execute(ctx context.Context, call tool.Call) (tool.Res
 	if err != nil {
 		return tool.Result{}, err
 	}
-	snap, err := t.fetchSnapshot(ctx, repo, args.Branch, call.Scope)
+	snap, err := t.fetchSnapshot(ctx, repo, args.Branch)
 	if err != nil {
 		return tool.Result{}, err
 	}
@@ -398,7 +398,7 @@ func (t LogTool) Execute(ctx context.Context, call tool.Call) (tool.Result, erro
 	if err != nil {
 		return tool.Result{}, err
 	}
-	snap, err := t.fetchSnapshot(ctx, repo, args.Branch, call.Scope)
+	snap, err := t.fetchSnapshot(ctx, repo, args.Branch)
 	if err != nil {
 		return tool.Result{}, err
 	}
@@ -568,7 +568,7 @@ func githubRepository(origin string) string {
 	return strings.ToLower(strings.Join(parts, "/"))
 }
 
-func (b Base) fetchSnapshot(ctx context.Context, repo, rawBranch string, rt tool.Scope) (snapshot, error) {
+func (b Base) fetchSnapshot(ctx context.Context, repo, rawBranch string) (snapshot, error) {
 	branch := strings.TrimSpace(rawBranch)
 	if branch == "" {
 		return snapshot{}, fmt.Errorf("branch is required")
@@ -602,8 +602,6 @@ func (b Base) fetchSnapshot(ctx context.Context, repo, rawBranch string, rt tool
 		Commit:      strings.TrimSpace(short),
 		FetchStatus: fetchStatus,
 	}
-	cacheKey := "git-snapshot\x00" + repo + "\x00" + branch
-	tool.CacheFor(rt).Set(cacheKey, snap)
 	return snap, nil
 }
 

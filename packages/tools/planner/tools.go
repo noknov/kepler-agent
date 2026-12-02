@@ -9,8 +9,6 @@ import (
 	"github.com/noknov/kepler-agent/packages/agent/tool"
 )
 
-const cacheKey = "agent-plan"
-
 type PlanTool struct{}
 
 type Item = tool.PlanItem
@@ -66,9 +64,6 @@ func (PlanTool) Execute(_ context.Context, call tool.Call) (tool.Result, error) 
 		return tool.Result{}, err
 	}
 	update := &tool.PlanUpdate{Explanation: strings.TrimSpace(args.Summary), Items: items}
-	if tool.CacheFor(call.Scope) != nil {
-		tool.CacheFor(call.Scope).Set(cacheKey, *update)
-	}
 	result := tool.TextResult("Plan updated")
 	result.Plan = update
 	return result, nil

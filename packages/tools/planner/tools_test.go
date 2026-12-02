@@ -24,13 +24,8 @@ func TestPlanUpdateReturnsStructuredPlan(t *testing.T) {
 	if result.Text() != "Plan updated" || result.Plan == nil || result.Plan.Explanation != "start complex work" {
 		t.Fatalf("unexpected result: %#v", result)
 	}
-	cached, ok := agenttool.CacheFor(scope).Get(cacheKey)
-	if !ok {
-		t.Fatal("plan was not cached")
-	}
-	plan := cached.(agenttool.PlanUpdate)
-	if len(plan.Items) != 2 || plan.Items[1].Status != "in_progress" {
-		t.Fatalf("cached plan = %#v", plan)
+	if len(result.Plan.Items) != 2 || result.Plan.Items[1].Status != "in_progress" || result.Plan.Items[1].Note != "editing core loop" {
+		t.Fatalf("structured plan = %#v", result.Plan)
 	}
 }
 
