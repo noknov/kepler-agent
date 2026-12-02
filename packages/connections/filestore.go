@@ -52,6 +52,43 @@ func NewFileStore(path, secretKey string) (*FileStore, error) {
 	return &FileStore{Path: path, SecretKey: secretKey}, nil
 }
 
+// A snapshot is private to one operation. Only update holds the OS lock while
+// mutating and replacing the file; callers cannot accidentally commit stale data.
+type fileSnapshot struct {
+	connections map[string]fileRecord
+	states      []oauthStateRecord
+}
+
+func (s *FileStore) read(ctx context.Context) (fileSnapshot, error) {
+	unlock, err := lockConnectionFile(ctx, s.Path+".lock")
+	if err != nil {
+		return fileSnapshot{}, err
+	}
+	defer unlock()
+	connections, states, err := s.load()
+	return fileSnapshot{connections: connections, states: states}, err
+}
+
+func (s *FileStore) update(ctx context.Context, change func(*fileSnapshot) error) error {
+	unlock, err := lockConnectionFile(ctx, s.Path+".lock")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	connections, states, err := s.load()
+	if err != nil {
+		return err
+	}
+	snapshot := fileSnapshot{connections: connections, states: states}
+	if err := change(&snapshot); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.save(snapshot.connections, snapshot.states)
+}
+
 func (s *FileStore) load() (map[string]fileRecord, []oauthStateRecord, error) {
 	data, err := os.ReadFile(s.Path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -112,17 +149,12 @@ func (s *FileStore) Get(ctx context.Context, userID, provider string) (Connectio
 }
 
 func (s *FileStore) List(ctx context.Context, userID string) ([]Connection, error) {
-	unlock, err := lockConnectionFile(ctx, s.Path+".lock")
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
-	connections, _, err := s.load()
+	snapshot, err := s.read(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var out []Connection
-	for _, item := range connections {
+	for _, item := range snapshot.connections {
 		if item.UserID != userID {
 			continue
 		}
@@ -146,17 +178,12 @@ func (s *FileStore) UpsertToken(ctx context.Context, userID, provider, token str
 }
 
 func (s *FileStore) GetInstance(ctx context.Context, userID, provider, instanceID string) (Connection, error) {
-	unlock, err := lockConnectionFile(ctx, s.Path+".lock")
+	snapshot, err := s.read(ctx)
 	if err != nil {
 		return Connection{}, err
 	}
-	defer unlock()
 	instanceID = connectionInstanceID(instanceID)
-	connections, _, err := s.load()
-	if err != nil {
-		return Connection{}, err
-	}
-	item, ok := connections[fileConnectionKey(userID, provider, instanceID)]
+	item, ok := snapshot.connections[fileConnectionKey(userID, provider, instanceID)]
 	if !ok {
 		return Connection{}, ErrNotConnected
 	}
@@ -168,27 +195,20 @@ func (s *FileStore) ListInstances(ctx context.Context, userID string) ([]Connect
 }
 
 func (s *FileStore) UpsertTokenInstance(ctx context.Context, userID, provider, instanceID, label, token string, scopes []string, account string, metadata map[string]string) error {
-	unlock, err := lockConnectionFile(ctx, s.Path+".lock")
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	connections, states, err := s.load()
-	if err != nil {
-		return err
-	}
-	encrypted, err := encrypt(s.SecretKey, token)
-	if err != nil {
-		return err
-	}
-	instanceID = connectionInstanceID(instanceID)
-	revision := rand.Text()
-	connections[fileConnectionKey(userID, provider, instanceID)] = fileRecord{
-		Revision: revision,
-		UserID:   userID, Provider: provider, InstanceID: instanceID, Label: label, Status: StatusConnected,
-		Token: encrypted, Scopes: scopes, Account: account, Metadata: cloneMetadata(metadata), UpdatedAt: time.Now().UTC(),
-	}
-	return s.save(connections, states)
+	return s.update(ctx, func(snapshot *fileSnapshot) error {
+		encrypted, err := encrypt(s.SecretKey, token)
+		if err != nil {
+			return err
+		}
+		instanceID = connectionInstanceID(instanceID)
+		revision := rand.Text()
+		snapshot.connections[fileConnectionKey(userID, provider, instanceID)] = fileRecord{
+			Revision: revision,
+			UserID:   userID, Provider: provider, InstanceID: instanceID, Label: label, Status: StatusConnected,
+			Token: encrypted, Scopes: scopes, Account: account, Metadata: cloneMetadata(metadata), UpdatedAt: time.Now().UTC(),
+		}
+		return nil
+	})
 }
 
 func (s *FileStore) Delete(ctx context.Context, userID, provider string) error {
@@ -196,18 +216,11 @@ func (s *FileStore) Delete(ctx context.Context, userID, provider string) error {
 }
 
 func (s *FileStore) DeleteInstance(ctx context.Context, userID, provider, instanceID string) error {
-	unlock, err := lockConnectionFile(ctx, s.Path+".lock")
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	instanceID = connectionInstanceID(instanceID)
-	connections, states, err := s.load()
-	if err != nil {
-		return err
-	}
-	delete(connections, fileConnectionKey(userID, provider, instanceID))
-	return s.save(connections, states)
+	return s.update(ctx, func(snapshot *fileSnapshot) error {
+		instanceID = connectionInstanceID(instanceID)
+		delete(snapshot.connections, fileConnectionKey(userID, provider, instanceID))
+		return nil
+	})
 }
 
 func (s *FileStore) Token(ctx context.Context, userID, provider string) (string, error) {
@@ -231,17 +244,12 @@ func (s *FileStore) TokenInstance(ctx context.Context, userID, provider, instanc
 }
 
 func (s *FileStore) RawTokenInstance(ctx context.Context, userID, provider, instanceID string) (string, error) {
-	unlock, err := lockConnectionFile(ctx, s.Path+".lock")
+	snapshot, err := s.read(ctx)
 	if err != nil {
 		return "", err
 	}
-	defer unlock()
 	instanceID = connectionInstanceID(instanceID)
-	connections, _, err := s.load()
-	if err != nil {
-		return "", err
-	}
-	item, ok := connections[fileConnectionKey(userID, provider, instanceID)]
+	item, ok := snapshot.connections[fileConnectionKey(userID, provider, instanceID)]
 	if !ok || item.Status != StatusConnected {
 		return "", ErrNotConnected
 	}
@@ -260,18 +268,13 @@ func (s *FileStore) AnyToken(ctx context.Context, provider string) (string, erro
 }
 
 func (s *FileStore) AnyTokenUser(ctx context.Context, provider string) (string, string, error) {
-	unlock, err := lockConnectionFile(ctx, s.Path+".lock")
-	if err != nil {
-		return "", "", err
-	}
-	defer unlock()
-	connections, _, err := s.load()
+	snapshot, err := s.read(ctx)
 	if err != nil {
 		return "", "", err
 	}
 	var latest fileRecord
 	var found bool
-	for _, item := range connections {
+	for _, item := range snapshot.connections {
 		if item.Provider != provider || item.Status != StatusConnected {
 			continue
 		}
@@ -294,31 +297,19 @@ func (s *FileStore) AnyTokenUser(ctx context.Context, provider string) (string, 
 }
 
 func (s *FileStore) CreateOAuthState(ctx context.Context, userID, provider, state string, expiresAt time.Time, meta OAuthStateMeta) error {
-	unlock, err := lockConnectionFile(ctx, s.Path+".lock")
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	connections, states, err := s.load()
-	if err != nil {
-		return err
-	}
-	states = append(states, oauthStateRecord{State: state, UserID: userID, Provider: provider, InstanceID: connectionInstanceID(meta.InstanceID), Label: meta.Label, Metadata: cloneMetadata(meta.Metadata), ExpiresAt: expiresAt, CodeVerifier: meta.CodeVerifier, Origin: meta.Origin, ReturnContext: meta.ReturnContext})
-	return s.save(connections, states)
+	return s.update(ctx, func(snapshot *fileSnapshot) error {
+		snapshot.states = append(snapshot.states, oauthStateRecord{State: state, UserID: userID, Provider: provider, InstanceID: connectionInstanceID(meta.InstanceID), Label: meta.Label, Metadata: cloneMetadata(meta.Metadata), ExpiresAt: expiresAt, CodeVerifier: meta.CodeVerifier, Origin: meta.Origin, ReturnContext: meta.ReturnContext})
+		return nil
+	})
 }
 
 func (s *FileStore) PeekOAuthState(ctx context.Context, state string) (string, string, OAuthStateMeta, error) {
-	unlock, err := lockConnectionFile(ctx, s.Path+".lock")
-	if err != nil {
-		return "", "", OAuthStateMeta{}, err
-	}
-	defer unlock()
-	_, states, err := s.load()
+	snapshot, err := s.read(ctx)
 	if err != nil {
 		return "", "", OAuthStateMeta{}, err
 	}
 	now := time.Now().UTC()
-	for _, item := range states {
+	for _, item := range snapshot.states {
 		if item.State == state && item.ExpiresAt.After(now) {
 			return item.UserID, item.Provider, OAuthStateMeta{InstanceID: connectionInstanceID(item.InstanceID), Label: item.Label, Metadata: cloneMetadata(item.Metadata), CodeVerifier: item.CodeVerifier, Origin: item.Origin, ReturnContext: item.ReturnContext}, nil
 		}
@@ -327,34 +318,29 @@ func (s *FileStore) PeekOAuthState(ctx context.Context, state string) (string, s
 }
 
 func (s *FileStore) ConsumeOAuthState(ctx context.Context, state string) (string, string, OAuthStateMeta, error) {
-	unlock, err := lockConnectionFile(ctx, s.Path+".lock")
-	if err != nil {
-		return "", "", OAuthStateMeta{}, err
-	}
-	defer unlock()
-	connections, states, err := s.load()
-	if err != nil {
-		return "", "", OAuthStateMeta{}, err
-	}
-	now := time.Now().UTC()
 	var userID, provider string
 	var meta OAuthStateMeta
-	remaining := states[:0]
-	for _, item := range states {
-		if item.State == state {
-			if item.ExpiresAt.After(now) {
+	err := s.update(ctx, func(snapshot *fileSnapshot) error {
+		now := time.Now().UTC()
+		remaining := snapshot.states[:0]
+		for _, item := range snapshot.states {
+			if item.State == state {
+				if !item.ExpiresAt.After(now) {
+					return fmt.Errorf("oauth state is invalid or expired")
+				}
 				userID, provider = item.UserID, item.Provider
 				meta = OAuthStateMeta{InstanceID: connectionInstanceID(item.InstanceID), Label: item.Label, Metadata: cloneMetadata(item.Metadata), CodeVerifier: item.CodeVerifier, Origin: item.Origin, ReturnContext: item.ReturnContext}
 				continue
 			}
-			return "", "", OAuthStateMeta{}, fmt.Errorf("oauth state is invalid or expired")
+			remaining = append(remaining, item)
 		}
-		remaining = append(remaining, item)
-	}
-	if userID == "" {
-		return "", "", OAuthStateMeta{}, fmt.Errorf("oauth state is invalid or expired")
-	}
-	if err := s.save(connections, remaining); err != nil {
+		if userID == "" {
+			return fmt.Errorf("oauth state is invalid or expired")
+		}
+		snapshot.states = remaining
+		return nil
+	})
+	if err != nil {
 		return "", "", OAuthStateMeta{}, err
 	}
 	return userID, provider, meta, nil
@@ -380,16 +366,11 @@ func cloneMetadata(value map[string]string) map[string]string {
 }
 
 func (s *FileStore) LoadCredential(ctx context.Context, userID, provider, instanceID string) (Connection, string, error) {
-	unlock, err := lockConnectionFile(ctx, s.Path+".lock")
+	snapshot, err := s.read(ctx)
 	if err != nil {
 		return Connection{}, "", err
 	}
-	defer unlock()
-	records, _, err := s.load()
-	if err != nil {
-		return Connection{}, "", err
-	}
-	item, ok := records[fileConnectionKey(userID, provider, instanceID)]
+	item, ok := snapshot.connections[fileConnectionKey(userID, provider, instanceID)]
 	if !ok || item.Status != StatusConnected {
 		return Connection{}, "", ErrNotConnected
 	}
@@ -397,27 +378,20 @@ func (s *FileStore) LoadCredential(ctx context.Context, userID, provider, instan
 	return fileConnection(item), raw, err
 }
 func (s *FileStore) UpdateCredential(ctx context.Context, conn Connection, token string) error {
-	unlock, err := lockConnectionFile(ctx, s.Path+".lock")
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	records, states, err := s.load()
-	if err != nil {
-		return err
-	}
-	key := fileConnectionKey(conn.UserID, conn.Provider, conn.InstanceID)
-	item, ok := records[key]
-	if !ok || item.Status != StatusConnected || item.Revision != conn.Revision || !item.UpdatedAt.Equal(conn.UpdatedAt) {
-		return ErrConnectionChanged
-	}
-	encrypted, err := encrypt(s.SecretKey, token)
-	if err != nil {
-		return err
-	}
-	revision := rand.Text()
-	item.Token, item.Account, item.Scopes = encrypted, conn.Account, append([]string(nil), conn.Scopes...)
-	item.Revision, item.UpdatedAt = revision, time.Now().UTC()
-	records[key] = item
-	return s.save(records, states)
+	return s.update(ctx, func(snapshot *fileSnapshot) error {
+		key := fileConnectionKey(conn.UserID, conn.Provider, conn.InstanceID)
+		item, ok := snapshot.connections[key]
+		if !ok || item.Status != StatusConnected || item.Revision != conn.Revision || !item.UpdatedAt.Equal(conn.UpdatedAt) {
+			return ErrConnectionChanged
+		}
+		encrypted, err := encrypt(s.SecretKey, token)
+		if err != nil {
+			return err
+		}
+		revision := rand.Text()
+		item.Token, item.Account, item.Scopes = encrypted, conn.Account, append([]string(nil), conn.Scopes...)
+		item.Revision, item.UpdatedAt = revision, time.Now().UTC()
+		snapshot.connections[key] = item
+		return nil
+	})
 }

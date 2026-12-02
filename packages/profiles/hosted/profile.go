@@ -138,7 +138,7 @@ func NewProfile(cfg config.Config, deps ProfileDependencies) (Profile, error) {
 	runner, err := agentruntime.New(agentruntime.Config{
 		MaxTotalTokens: cfg.Tools.AgentMaxTotalTokens,
 		Model:          cfg.LLM.Model, ReasoningEffort: cfg.LLM.Thinking, Temperature: cfg.LLM.Temperature,
-		MaxOutputTokens: cfg.LLM.MaxOutputTokens, MaxSteps: cfg.Tools.AgentMaxSteps, MaxParallelToolCalls: cfg.Tools.AgentMaxParallelToolCalls, MaxModelRetries: 0, MaxEmptyResponseRetries: 3,
+		MaxOutputTokens: cfg.LLM.MaxOutputTokens, MaxSteps: cfg.Tools.AgentMaxSteps, MaxParallelToolCalls: cfg.Tools.AgentMaxParallelToolCalls, MaxEmptyResponseRetries: 3,
 		Context:     agentruntime.ContextConfig{MaxTokens: cfg.Sessions.MaxContextTokens, ReserveTokens: cfg.Sessions.AutocompactBuffer, OutputTokens: cfg.LLM.MaxOutputTokens},
 		ToolResults: agentruntime.ToolResultConfig{MaxInlineBytes: maxToolResultBytes(cfg.Sessions.MaxToolResultTokens)},
 	}, agentruntime.Dependencies{

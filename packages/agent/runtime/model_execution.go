@@ -39,37 +39,26 @@ func (r *Runtime) generateWithTools(ctx context.Context, turn TurnRequest, messa
 	request.Metadata = map[string]string{"session_id": turn.SessionID, "turn_id": turn.TurnID, "request_id": requestID}
 
 	inputThrough := r.inputBoundary(turn.SessionID)
-	var lastErr error
-	for attempt := 0; attempt <= r.config.MaxModelRetries; attempt++ {
-		metadata, _ := json.Marshal(map[string]any{"request_id": requestID, "attempt": attempt + 1, "model": request.Model})
-		if _, err := r.record(ctx, transcript.Event{ID: fmt.Sprintf("model-request:%s:attempt:%d", requestID, attempt+1), SessionID: turn.SessionID, TurnID: turn.TurnID, Type: transcript.ModelRequestStarted, Status: "started", Metadata: metadata}); err != nil {
-			return model.Response{}, err
-		}
-		response, err := r.generateAttempt(ctx, turn, request, attempt+1)
-		if err == nil {
-			completed, _ := json.Marshal(map[string]any{"request_id": requestID, "attempt": attempt + 1, "model": request.Model, "finish_reason": response.FinishReason, "usage": response.Usage, "context_usage": r.observeContext(request, response), "input_through": inputThrough})
-			if _, recordErr := r.record(ctx, transcript.Event{SessionID: turn.SessionID, TurnID: turn.TurnID, Type: transcript.ModelCompleted, Metadata: completed, Trace: responseTrace(response)}); recordErr != nil {
-				return model.Response{}, recordErr
-			}
-			return response, nil
-		}
-		lastErr = err
-		var typed *model.Error
-		failed, _ := json.Marshal(map[string]any{"request_id": requestID, "attempt": attempt + 1, "model": request.Model, "kind": model.ErrorKindOf(err), "retryable": errors.As(err, &typed) && typed.Retryable})
-		failedCtx, failedCancel := r.cleanupContext(ctx)
-		_, recordErr := r.record(failedCtx, transcript.Event{SessionID: turn.SessionID, TurnID: turn.TurnID, Type: transcript.ModelFailed, Error: err.Error(), Metadata: failed, Trace: responseTrace(response)})
-		failedCancel()
-		if recordErr != nil {
+	metadata, _ := json.Marshal(map[string]any{"request_id": requestID, "attempt": 1, "model": request.Model})
+	if _, err := r.record(ctx, transcript.Event{ID: fmt.Sprintf("model-request:%s:attempt:1", requestID), SessionID: turn.SessionID, TurnID: turn.TurnID, Type: transcript.ModelRequestStarted, Status: "started", Metadata: metadata}); err != nil {
+		return model.Response{}, err
+	}
+	response, err := r.generateWithTelemetry(ctx, turn, request)
+	if err == nil {
+		completed, _ := json.Marshal(map[string]any{"request_id": requestID, "attempt": 1, "model": request.Model, "finish_reason": response.FinishReason, "usage": response.Usage, "context_usage": r.observeContext(request, response), "input_through": inputThrough})
+		if _, recordErr := r.record(ctx, transcript.Event{SessionID: turn.SessionID, TurnID: turn.TurnID, Type: transcript.ModelCompleted, Metadata: completed, Trace: responseTrace(response)}); recordErr != nil {
 			return model.Response{}, recordErr
 		}
-		if !errors.As(err, &typed) || !typed.Retryable || attempt == r.config.MaxModelRetries {
-			break
-		}
-		if err := r.deps.Sleep(ctx, r.config.RetryBaseDelay*time.Duration(1<<attempt)); err != nil {
-			return model.Response{}, err
-		}
+		return response, nil
 	}
-	return model.Response{}, lastErr
+	var typed *model.Error
+	failed, _ := json.Marshal(map[string]any{"request_id": requestID, "attempt": 1, "model": request.Model, "kind": model.ErrorKindOf(err), "retryable": errors.As(err, &typed) && typed.Retryable})
+	failedCtx, failedCancel := r.cleanupContext(ctx)
+	defer failedCancel()
+	if _, recordErr := r.record(failedCtx, transcript.Event{SessionID: turn.SessionID, TurnID: turn.TurnID, Type: transcript.ModelFailed, Error: err.Error(), Metadata: failed, Trace: responseTrace(response)}); recordErr != nil {
+		return model.Response{}, recordErr
+	}
+	return model.Response{}, err
 }
 
 // Construct generation parameters once so admission fingerprints and the
@@ -114,7 +103,7 @@ func (r *Runtime) nextModelRequestID(ctx context.Context, turn TurnRequest) (str
 	return fmt.Sprintf("%s:model:%d", turn.TurnID, len(seen)+1), nil
 }
 
-func (r *Runtime) generateAttempt(ctx context.Context, turn TurnRequest, request model.Request, attempt int) (response model.Response, err error) {
+func (r *Runtime) generateWithTelemetry(ctx context.Context, turn TurnRequest, request model.Request) (response model.Response, err error) {
 	parent := trace.SpanContextFromContext(ctx)
 	modelAttributes := langfuseObservationAttributes(turn.Scope, "generation")
 	modelAttributes = append(modelAttributes,
@@ -122,7 +111,7 @@ func (r *Runtime) generateAttempt(ctx context.Context, turn TurnRequest, request
 		attribute.Int("gen_ai.request.max_tokens", request.MaxOutputTokens),
 		attribute.Int("agent.model.estimated_input_tokens", request.InputTokenEstimate),
 		attribute.String("agent.model.request_id", request.Metadata["request_id"]),
-		attribute.Int("agent.model.attempt", attempt),
+		attribute.Int("agent.model.attempt", 1),
 	)
 	ctx, span := runtimeTracer.Start(ctx, "model.generate", trace.WithAttributes(modelAttributes...))
 	stats, _ := ctx.Value(turnTraceKey{}).(*turnTrace)
@@ -188,9 +177,6 @@ func (r *Runtime) generateAttempt(ctx context.Context, turn TurnRequest, request
 			stats.requests++
 			stats.attempts += attempts
 			stats.retries += retries
-			if attempt > 1 {
-				stats.retries++
-			}
 			stats.fallbacks += fallbacks
 			if !response.Usage.Known() {
 				stats.missingUsage++

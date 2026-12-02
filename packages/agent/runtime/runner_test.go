@@ -370,9 +370,8 @@ func TestRunTurnRetriesTransientModelError(t *testing.T) {
 		responses: []model.Response{{}, {Message: model.TextMessage(model.RoleAssistant, "ok"), FinishReason: model.FinishStop}},
 	}
 	catalog, _ := tool.NewCatalog()
-	runner, err := New(Config{Model: "test", MaxModelRetries: 1, RetryBaseDelay: time.Nanosecond}, Dependencies{
-		Model: client, Tools: catalog, Transcript: transcript.NewMemoryStore(),
-		Sleep: func(context.Context, time.Duration) error { return nil },
+	runner, err := New(Config{Model: "test"}, Dependencies{
+		Model: &model.ResilientClient{Primary: client, MaxAttempts: 2, RetryDelay: time.Nanosecond}, Tools: catalog, Transcript: transcript.NewMemoryStore(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -602,10 +601,10 @@ func TestRunTurnReusesDurableToolResult(t *testing.T) {
 	}
 }
 
-func TestRunTurnZeroRetryBudgetDoesNotRetry(t *testing.T) {
+func TestRunTurnLeavesProviderRetriesToModelClient(t *testing.T) {
 	client := &scriptedModel{errors: []error{&model.Error{Kind: model.ErrorTransient, Message: "retryable", Retryable: true}}}
 	catalog, _ := tool.NewCatalog()
-	runner, err := New(Config{Model: "test", MaxModelRetries: 0}, Dependencies{Model: client, Tools: catalog, Transcript: transcript.NewMemoryStore()})
+	runner, err := New(Config{Model: "test"}, Dependencies{Model: client, Tools: catalog, Transcript: transcript.NewMemoryStore()})
 	if err != nil {
 		t.Fatal(err)
 	}
